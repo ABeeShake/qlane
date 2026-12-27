@@ -7,6 +7,8 @@ name = "qlane"
 version = "0.1.0"
 description = "Describe a compute job once; run it with resource limits through systemd or Docker, queued by pueue"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = ["textual>=8.2,<9"]
 

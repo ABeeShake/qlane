@@ -115,3 +115,7 @@ pueue stores the submitting shell's environment with each task. qlane passes on 
 uv run --with-editable ../runfleet pytest      # without RunFleet its tests are skipped
 uv run ruff check .
 ```
+
+## License
+
+[MIT](LICENSE)
