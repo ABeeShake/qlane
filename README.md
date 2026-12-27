@@ -21,6 +21,9 @@ qlane submit -t 4 --memory 8G -- python sim.py --seed 1      # queue a command
 qlane submit -n --gpu 1 -l container -- python train.py      # -n: only show what would run
 qlane submit --after 12 -- python plot.py                    # start once task 12 has succeeded
 qlane cancel 12                                              # stop or remove a task
+qlane run -t 4 -- python sim.py                              # run now, same limits, no queue
+qlane run -l container -i                                    # shell in the container
+qlane sbatch sweep.sbatch --seed 1                           # queue a Slurm script, one task per array index
 qlane config                                                 # limits, GPUs and launchers in effect
 ```
 
@@ -30,6 +33,30 @@ The command runs as typed, without a shell. For pipes or variables use `-- bash 
 
 **Stop jobs with `qlane cancel`, not `pueue kill`:** `pueue kill` ends the `docker` client but leaves its container
 running.
+
+## Slurm scripts
+
+`qlane sbatch` reads the job name, CPUs, memory, GPU and array from the `#SBATCH` lines, and sets `SLURM_JOB_NAME`,
+`SLURM_CPUS_PER_TASK`, `SLURM_SUBMIT_DIR` and `SLURM_ARRAY_TASK_ID`. It reduces CPUs and memory to the machine's limits,
+runs one GPU per job, and prints a note for anything else it ignores, such as `--time`.
+
+## See the queue in RunFleet
+
+qlane is also a [RunFleet](https://github.com/Yuanpeng-Li/runfleet) backend: pueue queues appear next to Slurm
+clusters, with logs, cancel and run again. The other machine needs only `pueue`. This needs a RunFleet that accepts
+scheduler plugins as `backend` (0.10.1 does not):
+
+```bash
+uv tool install --editable ../runfleet --with-editable .
+```
+
+```toml
+# ~/.config/runfleet/config.toml
+[[host]]
+name = "homeserver"
+ssh = "local"            # or an ssh alias
+backend = "pueue"
+```
 
 ## Configure
 
@@ -43,6 +70,9 @@ data_dir = "/srv/simulations"        # SIM_DATA_DIR for the job; /data inside co
 cpu_group = "cpu"                    # pueue groups
 gpu_group = "gpu"
 pass_env = ["WANDB_API_KEY"]         # copied from your shell by name
+
+default_gpu = "1"                    # for Slurm scripts, which only ask for "a GPU"
+wait_vram = { "1" = 9000 }           # queued jobs wait for this much free GPU memory (MiB); see --wait-vram
 
 [machines.homeserver.gpus]           # numbered as in nvidia-smi
 "1" = "RTX 2080 Ti"
@@ -76,12 +106,12 @@ pueue stores the submitting shell's environment with each task. qlane passes on 
 
 ## Limits so far
 
-- One queue (pueue) on the local machine. Slurm and remote machines are planned.
-- No waiting for free GPU memory; the pueue group's parallel limit is what keeps GPU jobs apart.
+- Submits to pueue on the local machine only. Slurm and remote machines are planned.
+- One GPU per job.
 
 ## Develop
 
 ```bash
-uv run pytest
+uv run --with-editable ../runfleet pytest      # without RunFleet its tests are skipped
 uv run ruff check .
 ```

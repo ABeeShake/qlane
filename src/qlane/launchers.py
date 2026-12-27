@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
+import shlex
+import sys
+from dataclasses import dataclass
 
-from qlane.model import Job, Launcher, Machine, QlaneError, check
+from qlane.model import Job, Launcher, Machine, Memory, QlaneError, check
 
+CONTAINER = re.compile(r"qlane-[A-Za-z0-9_-]+")
 THREAD_VARS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS")
 
 
@@ -15,7 +20,11 @@ def build(job: Job, machine: Machine, launcher: Launcher) -> list[str]:
         builder = {"systemd": _systemd, "docker": _docker, "plain": _plain}[launcher.type]
     except KeyError:
         raise QlaneError(f"launcher {launcher.name}: unknown type {launcher.type!r}") from None
-    return builder(job, machine, launcher)
+    command = builder(job, machine, launcher)
+    if job.wait_vram:
+        return [sys.executable, "-m", "qlane.wait", f"--gpu={job.gpu}", f"--mib={job.wait_vram}",
+                f"--timeout={job.wait_timeout}", "--", *command]
+    return command
 
 
 def _host_env(job: Job, machine: Machine) -> list[str]:
@@ -49,7 +58,7 @@ def _systemd(job: Job, machine: Machine, launcher: Launcher) -> list[str]:
         "-p", f"CPUQuota={job.threads * 100}%",
         "-p", f"MemoryMax={job.memory}",
         "-p", "MemorySwapMax=0",
-        "-p", f"TasksMax={machine.max_pids}",
+        "-p", f"TasksMax={job.pids or machine.max_pids}",
     ]
     return [*cmd, *_plain(job, machine, launcher)]
 
@@ -68,8 +77,10 @@ def _docker(job: Job, machine: Machine, launcher: Launcher) -> list[str]:
         "--tmpfs", f"/tmp:rw,nosuid,size={launcher.tmpfs_size}",
         f"--cpus={job.threads}",
         f"--memory={job.memory}", f"--memory-swap={job.memory}",      # equal values: no swap
-        f"--pids-limit={machine.max_pids}",
+        f"--pids-limit={job.pids or machine.max_pids}",
     ]
+    if job.interactive:
+        cmd.append("-it")
     if job.gpu is None:
         cmd += ["-e", "CUDA_VISIBLE_DEVICES="]
     elif launcher.gpu_flag == "cdi":
@@ -84,5 +95,48 @@ def _docker(job: Job, machine: Machine, launcher: Launcher) -> list[str]:
         cmd += ["-e", name]                                           # by name: the value stays out of the command
     for k, v in job.env:
         cmd += ["-e", f"{k}={v}"]
-    cmd += ["-v", f"{job.cwd}:{launcher.workspace}:rw", "-w", launcher.workspace, *launcher.extra_args]
+    cmd += [*launcher.extra_args, "-v", f"{job.cwd}:{launcher.workspace}:rw", "-w", launcher.workspace]
     return [*cmd, launcher.image, *job.command]
+
+
+@dataclass(frozen=True)
+class Running:
+    """What a queued command line says about its job."""
+
+    command: str                       # the job's own command, without the launcher in front
+    container: str | None = None
+    threads: int | None = None
+    memory: Memory | None = None
+    gpu: str | None = None
+
+
+def describe(line: str) -> Running:
+    """Read back a command built here. Any other command is returned as it is."""
+    try:
+        words = shlex.split(line)
+    except ValueError:
+        return Running(line)
+    if words[1:3] == ["-m", "qlane.wait"] and "--" in words:
+        words = words[words.index("--") + 1:]
+    head = words[:5]
+    if head == ["docker", "run", "--rm", "--init", "--name"] and len(words) > 5 and CONTAINER.fullmatch(words[5]):
+        end = words.index("-w") + 3 if "-w" in words else 6        # the image follows the directory
+        launcher, rest, container = words[:end], words[end:], words[5]
+    elif words[:3] == ["systemd-run", "--user", "--scope"] and "env" in words:
+        end = words.index("env") + 1
+        while end < len(words) and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[end]):
+            end += 1
+        launcher, rest, container = words[:end], words[end:], None
+    else:
+        return Running(line)
+    found: dict[str, str] = {}
+    for word in launcher:
+        for prefix in ("CPUQuota=", "MemoryMax=", "CUDA_VISIBLE_DEVICES=", "--cpus=", "--memory=", "nvidia.com/gpu=",
+                       "device="):
+            if word.startswith(prefix):
+                found.setdefault(prefix, word.removeprefix(prefix))
+    threads = found.get("--cpus=") or found.get("CPUQuota=", "").removesuffix("00%")
+    memory = found.get("--memory=") or found.get("MemoryMax=")
+    gpu = found.get("nvidia.com/gpu=") or found.get("device=") or found.get("CUDA_VISIBLE_DEVICES=")
+    return Running(shlex.join(rest), container, int(threads) if threads.isdigit() else None,
+                   Memory.parse(memory) if memory else None, gpu or None)

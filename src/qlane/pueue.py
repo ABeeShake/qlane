@@ -4,18 +4,17 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shlex
 import subprocess
 from typing import Any
 
+from qlane.launchers import describe
 from qlane.model import Job, Machine, QlaneError
 
 # pueue stores the submitting shell's whole environment with every task, API keys included. Pass only what is needed.
 BASE_ENV = ("HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "LC_ALL", "TERM", "TZ", "TMPDIR",
             "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "DBUS_SESSION_BUS_ADDRESS",
             "DOCKER_HOST", "PUEUE_CONFIG_PATH", "CUDA_PATH", "LD_LIBRARY_PATH")
-CONTAINER = re.compile(r"^docker run --rm --init --name (qlane-[A-Za-z0-9_-]+) ")
 
 
 def _run(args: list[str], env: dict[str, str] | None = None) -> str:
@@ -69,10 +68,13 @@ def cancel(task_id: int) -> str:
     if state in ("Queued", "Stashed", "Locked"):
         _run(["pueue", "remove", str(task_id)])
         return f"removed waiting task {task_id}"
-    if m := CONTAINER.match(task["command"]):
+    if container := describe(task["command"]).container:
         if state == "Paused":
             _run(["pueue", "start", str(task_id)])     # a paused docker client cannot report the container's end
-        _run(["docker", "stop", "--time", "10", m[1]])
-        return f"stopped task {task_id} and its container"
+        try:
+            _run(["docker", "stop", "--time", "10", container])
+            return f"stopped task {task_id} and its container"
+        except QlaneError:
+            pass                                       # still waiting for GPU memory: no container yet
     _run(["pueue", "kill", str(task_id)])
     return f"stopped task {task_id}"

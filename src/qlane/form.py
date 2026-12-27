@@ -114,6 +114,7 @@ class SubmitForm(App[None]):
         gpu, group = choice("gpu"), choice("group")
         job = make_job(self.cfg, self.cwd, tuple(shlex.split(text)), threads=int(value("threads")),
                        memory=value("memory"), gpu=None if gpu == NO_GPU else gpu,
+                       wait_vram=machine.wait_vram.get(gpu, 0),
                        group=None if group == AUTO else group, label=value("label") or None)
         return job, machine, self.cfg.launcher(choice("launcher"), machine)
 

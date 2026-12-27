@@ -62,6 +62,8 @@ class Machine:
     data_dir: str | None = None
     data_env: str = "SIM_DATA_DIR"
     gpus: dict[str, str] = field(default_factory=dict)      # index as nvidia-smi shows it -> description
+    default_gpu: str | None = None     # for Slurm scripts, which ask for "a GPU" (default: the first of `gpus`)
+    wait_vram: dict[str, int] = field(default_factory=dict)  # GPU index -> free MiB a queued job waits for
     cpu_group: str = "default"
     gpu_group: str = "default"
     pass_env: tuple[str, ...] = ()     # variables copied from the submitting shell, by name
@@ -79,6 +81,10 @@ class Job:
     label: str = "job"
     env: tuple[tuple[str, str], ...] = ()
     after: tuple[int, ...] = ()
+    pids: int | None = None
+    wait_vram: int = 0                 # free MiB to wait for on the GPU; 0: do not wait
+    wait_timeout: int = 3600           # seconds; 0: no limit
+    interactive: bool = False
     token: str = field(default_factory=lambda: secrets.token_hex(3))
 
     @property
@@ -99,6 +105,12 @@ def check(job: Job, machine: Machine) -> None:
     if job.gpu is not None and job.gpu not in machine.gpus:
         known = ", ".join(f"{k} ({v})" for k, v in machine.gpus.items()) or "none configured"
         raise QlaneError(f"GPU {job.gpu} is not available on {machine.name}; available: {known}")
+    if job.pids is not None and not 1 <= job.pids <= machine.max_pids:
+        raise QlaneError(f"pids must be between 1 and {machine.max_pids} on {machine.name} (got {job.pids})")
+    if job.wait_vram < 0 or job.wait_timeout < 0:
+        raise QlaneError("the memory and time to wait for cannot be negative")
+    if job.wait_vram and job.gpu is None:
+        raise QlaneError("waiting for GPU memory needs a GPU")
     for name, _ in job.env:
         if not ENV_NAME.match(name):
             raise QlaneError(f"invalid environment variable name: {name!r}")

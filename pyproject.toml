@@ -10,6 +10,10 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["textual>=8.2,<9"]
 
+# Found by RunFleet when it is installed in the same environment: shows pueue as `backend = "pueue"`.
+[project.entry-points."runfleet.collectors"]
+pueue = "qlane.fleet:PueueCollector"
+
 [project.scripts]
 qlane = "qlane.cli:main"
 

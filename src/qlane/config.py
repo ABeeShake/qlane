@@ -70,6 +70,9 @@ def _make(cls: type, name: str, raw: Any, where: str) -> Any:
     for key in ("max_threads", "max_pids"):
         if key in values and (type(values[key]) is not int or values[key] < 1):
             raise QlaneError(f"{where}: {key} must be a positive whole number")
+    for gpu in [*values.get("wait_vram", {}), *filter(None, [values.get("default_gpu")])]:
+        if gpu not in values.get("gpus", {}):
+            raise QlaneError(f"{where}: GPU {gpu!r} is not listed under gpus")
     if "data_dir" in values:
         values["data_dir"] = str(Path(values["data_dir"]).expanduser())
     return cls(name=name, **values)
@@ -141,6 +144,7 @@ max_threads = {max(1, cpus * 3 // 4)}
 max_memory = "{max(1, ram * 3 // 4)}G"
 # data_dir = "/path/to/outputs"     # exported as SIM_DATA_DIR; mounted at /data in containers
 cpu_group = "default"               # pueue group for jobs without a GPU
+# wait_vram = {{ "0" = 8000 }}       # free MiB a queued job waits for on that GPU
 gpu_group = "default"               # pueue group for GPU jobs
 # pass_env = ["WANDB_API_KEY"]      # variables to copy from your shell; nothing else is passed on
 
